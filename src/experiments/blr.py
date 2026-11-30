@@ -138,22 +138,28 @@ def marginal_optimum(y):
     return {"rps": (G * (1 - G)).sum(), "log": special.entr(g).sum(), "mse": y.var()}
 
 
+def fit_checkpoint(cp: str):
+    """Fit the BLR at one checkpoint (tau2 by validation RPS); return splits, posterior and test forecasts."""
+    train, val, test = load_splits(cp)
+    y_val = val["final_total"].to_numpy(float)
+    design = make_design(train)
+    X = design(train)
+    r = train["final_total"].to_numpy(float) - train["score"].to_numpy(float)
+
+    def predict(post, frame):
+        return forecast(post, design(frame), frame["score"].to_numpy(float))
+
+    tau2 = min(TAU2_GRID, key=lambda t: rps_score(bucket_cdf(predict(posterior(X, r, t), val)[0]), y_val).mean())
+    post = posterior(X, r, tau2)
+    return train, val, test, X, tau2, post, predict(post, test)
+
+
 def run() -> None:
     rows, demo = [], []
 
     for cp in CHECKPOINT_ORDER:
-        train, val, test = load_splits(cp)
-        y_train, y_val, y_test = (f["final_total"].to_numpy(float) for f in (train, val, test))
-        design = make_design(train)
-        X = design(train)
-        r = y_train - train["score"].to_numpy(float)
-
-        def predict(post, frame):
-            return forecast(post, design(frame), frame["score"].to_numpy(float))
-
-        tau2 = min(TAU2_GRID, key=lambda t: rps_score(bucket_cdf(predict(posterior(X, r, t), val)[0]), y_val).mean())
-        post = posterior(X, r, tau2)
-        p, yhat, var = predict(post, test)
+        train, val, test, X, tau2, post, (p, yhat, var) = fit_checkpoint(cp)
+        y_train, y_test = (f["final_total"].to_numpy(float) for f in (train, test))
         per_row = scores(p, yhat, var, y_test)
         ecdf = ecdf_buckets(y_train)
         ecdf_rps = rps_score(bucket_cdf(np.tile(ecdf, (len(test), 1))), y_test).mean()
